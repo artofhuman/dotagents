@@ -1,3 +1,4 @@
 # Third-party skills. Install or update: ./sync-skills.sh
 # Format: <github tree url> [name]
 https://github.com/mattpocock/skills/tree/main/skills/productivity/grill-me
+https://github.com/meain/dotfiles/tree/master/agents/.agents/skills/explain-flow

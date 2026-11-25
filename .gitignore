@@ -1,6 +1,2 @@
 .DS_Store
 __pycache__/
-# Only own skills are tracked, third-party ones come from skills.txt
-skills/*
-!skills/why/
-!skills/review/
