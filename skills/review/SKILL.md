@@ -13,7 +13,20 @@ All three run in parallel as sub-agents (`/code-review` as its own fork), then m
 
 No axis runs the test suite, linters, type checks, or anything else CI checks. Only the Bugs pass may run a throwaway repro script to confirm one specific finding that tests do not cover.
 
-Arguments: `/review [fixed-point] [level]`. `level` (`low`…`max`) is passed through to `/code-review`.
+Arguments: `/review [remote <branch>] [fixed-point] [level]`. `level` (`low`…`max`) is passed through to `/code-review`.
+
+- Without `remote`, the reviewed tip is `HEAD` (the checked-out branch).
+- With `remote <branch>` (for example `/review remote fix/demo-access-opener`), the reviewed tip is `origin/<branch>`, a branch that is not checked out. A leading `origin/` in `<branch>` is dropped. Below, `<tip>` means `HEAD` or `origin/<branch>`.
+
+## Remote mode
+
+Do not touch the working tree: no `checkout`, `switch`, `stash`, `worktree`, `reset`. Read the reviewed code from git objects:
+
+- a file: `git show <tip>:<path>`;
+- a search (callers, usages): `git grep -n <pattern> <tip> -- <paths>`;
+- the file list: `git ls-tree -r --name-only <tip>`.
+
+Files on disk belong to the checked-out branch, not the reviewed one: never use `Read`, `rg`, or `grep` on the working tree for the reviewed code. Every sub-agent prompt must contain this section verbatim, with `<tip>` filled in.
 
 ## Process
 
@@ -21,11 +34,13 @@ Arguments: `/review [fixed-point] [level]`. `level` (`low`…`max`) is passed th
 
 Use the fixed point the user gave (SHA, branch, tag, `HEAD~5`, ...). If none, use the integration branch the repo docs name (CLAUDE.md, AGENTS.md, CLAUDE.local.md), as `origin/<branch>`; if the docs name none, ask.
 
-Capture `git diff <fixed-point>...HEAD` (three-dot, against the merge-base) and `git log <fixed-point>..HEAD --oneline`. Confirm the ref resolves (`git rev-parse`) and the diff is non-empty; fail here, not inside sub-agents. If the working tree has uncommitted changes, say so: they are not part of the reviewed range.
+In remote mode, first run `git fetch origin <branch>`, and also fetch the fixed point when it is an `origin/...` ref. If the branch is not on the remote, stop and say so.
+
+Capture `git diff <fixed-point>...<tip>` (three-dot, against the merge-base) and `git log <fixed-point>..<tip> --oneline`. Confirm both refs resolve (`git rev-parse`) and the diff is non-empty; fail here, not inside sub-agents. Locally, if the working tree has uncommitted changes, say so: they are not part of the reviewed range. In remote mode, skip this check.
 
 ### 2. Fetch the task
 
-Find the task key in the branch name and commit messages (`NDS-1234`, `PROJ-56`, `#123`, `!67`). Then, in order:
+Find the task key in the reviewed branch name (the remote one in remote mode) and commit messages (`NDS-1234`, `PROJ-56`, `#123`, `!67`). Then, in order:
 
 1. If `docs/agents/issue-tracker.md` exists, follow it.
 2. Tracker keys like `ABC-123` with a YouTrack MCP available: `get_issue`, `get_issue_comments`, and `get_issue_links` when the issue refers to linked issues for the actual requirements. Comments often change the requirements; read them all.
@@ -65,15 +80,15 @@ Each smell reads *what it is* → *how to fix*:
 
 Spawn both with the Agent tool in one message, so they run in parallel. Use fresh-context sub-agents, not forks: each axis must see only its own brief, so one does not bias the other.
 
-**Spec prompt**: the diff command, commit list, the full task text with comments, and the brief: "Report: (a) requirements the task asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Do not run code. Quote the task line for each finding and give `file:line`. Add a one-line fix to each finding. End with a verdict: solves the task — yes / partially / no. Under 400 words."
+**Spec prompt**: the diff command, commit list, the Remote mode section in remote mode, the full task text with comments, and the brief: "Report: (a) requirements the task asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Do not run code. Quote the task line for each finding and give `file:line`. Add a one-line fix to each finding. End with a verdict: solves the task — yes / partially / no. Under 400 words."
 
-**Standards prompt**: the diff command, commit list, the standards files and memory paths from step 3, the smell baseline pasted in full, and the brief: "Report (a) every place the diff violates a documented standard: cite the file and the rule; (b) any baseline smell: name it and quote the hunk. Give `file:line`. Add a one-line fix to each finding. Mark documented-standard breaches as hard, smells as judgement calls. Skip anything tooling enforces. Do not run code. Under 400 words."
+**Standards prompt**: the diff command, commit list, the Remote mode section in remote mode, the standards files and memory paths from step 3, the smell baseline pasted in full, and the brief: "Report (a) every place the diff violates a documented standard: cite the file and the rule; (b) any baseline smell: name it and quote the hunk. Give `file:line`. Add a one-line fix to each finding. Mark documented-standard breaches as hard, smells as judgement calls. Skip anything tooling enforces. Do not run code. Under 400 words."
 
 ### 5. Start the Bugs pass
 
-**Outside Claude Code**: start a third sub-agent (or run inline) with the diff command, commit list, the task text, and the brief: "Find bugs the diff introduces. Read each changed function and its callers. Check: parity with the code it replaces (headers, status codes, filters, types the old code checked); async and ORM pitfalls (lazy loads, sessions or connections held across a stream); error paths and edge inputs (missing values, escaping in URLs and headers, non-default branches the fixtures never hit); access control (does the check match the one the list or UI uses?); resource lifetime. For each finding give `file:line`, a concrete failure scenario, and CONFIRMED (you traced it in the code) or PLAUSIBLE. Do not run tests or linters; you may write a throwaway repro script under `/tmp` to confirm one finding that tests do not cover. Also list what you checked and rejected. No style findings."
+**Outside Claude Code**: start a third sub-agent (or run inline) with the diff command, commit list, the Remote mode section in remote mode, the task text, and the brief: "Find bugs the diff introduces. Read each changed function and its callers. Check: parity with the code it replaces (headers, status codes, filters, types the old code checked); async and ORM pitfalls (lazy loads, sessions or connections held across a stream); error paths and edge inputs (missing values, escaping in URLs and headers, non-default branches the fixtures never hit); access control (does the check match the one the list or UI uses?); resource lifetime. For each finding give `file:line`, a concrete failure scenario, and CONFIRMED (you traced it in the code) or PLAUSIBLE. Do not run tests or linters; you may write a throwaway repro script under `/tmp` to confirm one finding that tests do not cover. Also list what you checked and rejected. No style findings."
 
-**In Claude Code**: in the same message as the sub-agents, invoke the `code-review` skill via the Skill tool. Args: the current branch name as the target, plus `level` if the user gave one. Never pass `--fix` or `--comment`: the user decides on fixes after reading the merged report.
+**In Claude Code**: in the same message as the sub-agents, invoke the `code-review` skill via the Skill tool. Args: the current branch name as the target (in remote mode: `origin/<branch>`), plus `level` if the user gave one. In remote mode, add to the args that the branch is not checked out and its files must be read with `git show <tip>:<path>`, not from disk. Never pass `--fix` or `--comment`: the user decides on fixes after reading the merged report.
 
 It runs as a background fork and returns its findings as text in a task notification. Without `level` it reuses the last one the user typed; mention the level in the report.
 
@@ -81,7 +96,7 @@ It runs as a background fork and returns its findings as text in a task notifica
 
 Wait for all three (Spec, Standards, Bugs); do not poll. Merging is not a new review: do not re-read or re-verify the code, and do not drop findings. Remove only duplicates. If a finding is clearly wrong, keep it under "Rejected" with a one-line reason. Then write one report in the user's language, sections in this order:
 
-1. **Task**: the task key and title, the Spec verdict, then missing / partial, scope creep, wrong implementation.
+1. **Task**: the reviewed range (`<fixed-point>...<tip>`), the task key and title, the Spec verdict, then missing / partial, scope creep, wrong implementation.
 2. **Bugs**: the Bugs findings, most severe first, with `file:line`, the failure scenario in one line, and the verdict (CONFIRMED / PLAUSIBLE) when present.
 3. **Standards**: hard violations first, then smells.
 4. **Checked and rejected**: the merged "checked / rejected" lists from the axes, one line each, deduplicated.
